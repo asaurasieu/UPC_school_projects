@@ -167,7 +167,24 @@ textarea:focus {
 
 .composer-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stream-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.95rem;
+  user-select: none;
+}
+
+.stream-toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
 }
 
 button {
@@ -242,6 +259,19 @@ button:disabled {
 .turn-preview {
   margin-top: 10px;
   color: var(--text);
+}
+
+.message.streaming .bubble {
+  position: relative;
+}
+
+.message.streaming .bubble::after {
+  content: "streaming…";
+  display: block;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.03em;
 }
 
 .error {

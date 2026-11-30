@@ -26,16 +26,32 @@ def _extract_usage(raw_usage: object | None) -> TokenUsage:
     )
 
 
+def _message_dicts(messages: Iterable[ChatMessage]) -> list[dict[str, str]]:
+    return [message.model_dump() for message in messages]
+
+
 def chat_completion(messages: Iterable[ChatMessage]) -> tuple[str, TokenUsage, str | None, str | None]:
     settings = get_settings()
     client = get_client()
 
     response = client.chat.completions.create(
         model=settings.llm_model,
-        messages=[message.model_dump() for message in messages],
+        messages=_message_dicts(messages),
     )
 
     choice = response.choices[0]
     assistant_content = choice.message.content or ""
     usage = _extract_usage(response.usage)
     return assistant_content, usage, choice.finish_reason, response.model
+
+
+def chat_completion_stream(messages: Iterable[ChatMessage]):
+    settings = get_settings()
+    client = get_client()
+
+    return client.chat.completions.create(
+        model=settings.llm_model,
+        messages=_message_dicts(messages),
+        stream=True,
+        stream_options={"include_usage": True},
+    )

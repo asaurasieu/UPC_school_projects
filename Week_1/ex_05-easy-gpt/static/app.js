@@ -9,12 +9,14 @@ const state = {
   lastRequestMessages: [SYSTEM_MESSAGE],
   busy: false,
   error: "",
+  streamEnabled: false,
 };
 
 const elements = {
   form: document.getElementById("chat-form"),
   input: document.getElementById("message-input"),
   sendButton: document.getElementById("send-button"),
+  streamToggle: document.getElementById("stream-toggle"),
   chatLog: document.getElementById("chat-log"),
   lastRequest: document.getElementById("last-request"),
   turnHistory: document.getElementById("turn-history"),
@@ -54,7 +56,7 @@ function renderChat() {
 
   for (const message of visibleMessages) {
     const wrapper = document.createElement("div");
-    wrapper.className = `message ${message.role}`;
+    wrapper.className = `message ${message.role}${message.streaming ? " streaming" : ""}`;
 
     const meta = document.createElement("div");
     meta.className = "meta";
@@ -64,7 +66,11 @@ function renderChat() {
     bubble.className = "bubble";
 
     if (message.role === "assistant") {
-      bubble.innerHTML = renderMarkdown(message.content);
+      if (message.streaming) {
+        bubble.textContent = message.content;
+      } else {
+        bubble.innerHTML = renderMarkdown(message.content);
+      }
     } else {
       bubble.textContent = message.content;
     }
@@ -129,6 +135,7 @@ function renderAll() {
   renderContext();
   elements.input.disabled = state.busy;
   elements.sendButton.disabled = state.busy;
+  elements.streamToggle.disabled = state.busy;
   setStatus(state.busy ? "Waiting for reply…" : "Ready", false);
 }
 
@@ -139,6 +146,91 @@ async function readError(response) {
     return parsed.detail || text;
   } catch {
     return text || `HTTP ${response.status}`;
+  }
+}
+
+async function consumeStreamingResponse(response, handlers) {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error("Streaming response body is not available.");
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "message";
+  let dataLines = [];
+
+  const dispatch = () => {
+    if (dataLines.length === 0) {
+      currentEvent = "message";
+      return;
+    }
+
+    handlers.onEvent({
+      event: currentEvent,
+      data: dataLines.join("\n"),
+    });
+
+    currentEvent = "message";
+    dataLines = [];
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (line === "") {
+        dispatch();
+        continue;
+      }
+
+      if (line.startsWith(":")) {
+        continue;
+      }
+
+      if (line.startsWith("event:")) {
+        currentEvent = line.slice(6).trimStart();
+        continue;
+      }
+
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+    }
+
+    if (done) {
+      if (buffer.length > 0) {
+        const finalLines = `${buffer}\n`.split(/\r?\n/);
+        buffer = finalLines.pop() ?? "";
+
+        for (const line of finalLines) {
+          if (line === "") {
+            dispatch();
+            continue;
+          }
+
+          if (line.startsWith(":")) {
+            continue;
+          }
+
+          if (line.startsWith("event:")) {
+            currentEvent = line.slice(6).trimStart();
+            continue;
+          }
+
+          if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).replace(/^ /, ""));
+          }
+        }
+      }
+
+      dispatch();
+      break;
+    }
   }
 }
 
@@ -160,10 +252,14 @@ async function handleSubmit(event) {
   elements.input.value = "";
   state.error = "";
   state.busy = true;
+  state.streamEnabled = elements.streamToggle.checked;
   renderAll();
 
+  let streamingAssistantMessage = null;
+
   try {
-    const response = await fetch("/api/chat", {
+    const endpoint = state.streamEnabled ? "/api/chat/stream" : "/api/chat";
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ messages: state.lastRequestMessages }),
@@ -173,17 +269,61 @@ async function handleSubmit(event) {
       throw new Error(await readError(response));
     }
 
-    const data = await response.json();
-    const assistantMessage = data.assistant_message;
-    state.messages.push(assistantMessage);
-    state.turns.push({
-      requestMessages: cloneMessages(state.lastRequestMessages),
-      assistant_message: assistantMessage,
-      usage: data.usage,
-      finishReason: data.finish_reason,
-      model: data.model,
-    });
+    if (!state.streamEnabled) {
+      const data = await response.json();
+      const assistantMessage = data.assistant_message;
+      state.messages.push(assistantMessage);
+      state.turns.push({
+        requestMessages: cloneMessages(state.lastRequestMessages),
+        assistant_message: assistantMessage,
+        usage: data.usage,
+        finishReason: data.finish_reason,
+        model: data.model,
+      });
+    } else {
+      streamingAssistantMessage = { role: "assistant", content: "", streaming: true };
+      state.messages.push(streamingAssistantMessage);
+      renderChat();
+
+      await consumeStreamingResponse(response, {
+        onEvent: (event) => {
+          if (event.event === "chunk") {
+            const payload = JSON.parse(event.data);
+            streamingAssistantMessage.content += payload.delta || "";
+            renderChat();
+            return;
+          }
+
+          if (event.event === "done") {
+            const payload = JSON.parse(event.data);
+            streamingAssistantMessage.content = payload.assistant_message?.content || streamingAssistantMessage.content;
+            streamingAssistantMessage.streaming = false;
+            state.turns.push({
+              requestMessages: cloneMessages(state.lastRequestMessages),
+              assistant_message: {
+                role: "assistant",
+                content: streamingAssistantMessage.content,
+              },
+              usage: payload.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+              finishReason: payload.finish_reason,
+              model: payload.model,
+            });
+            renderChat();
+            renderContext();
+            return;
+          }
+
+          if (event.event === "error") {
+            const payload = JSON.parse(event.data);
+            throw new Error(payload.detail || "Streaming request failed.");
+          }
+        },
+      });
+    }
   } catch (error) {
+    if (streamingAssistantMessage) {
+      streamingAssistantMessage.streaming = false;
+    }
     state.error = error instanceof Error ? error.message : String(error);
     setStatus(state.error, true);
   } finally {
