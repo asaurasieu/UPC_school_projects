@@ -23,3 +23,11 @@ Baseline FastAPI chat proxy + vanilla frontend.
    ```
 
 The app serves the frontend at `/` and the chat endpoint at `POST /api/chat`.
+
+## Docker
+
+```bash
+docker compose up --build
+```
+
+Compose loads config from `.env`, publishes port `6661`, and runs Uvicorn on `0.0.0.0`.
