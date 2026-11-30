@@ -26,8 +26,8 @@ def _extract_usage(raw_usage: object | None) -> TokenUsage:
     )
 
 
-def _message_dicts(messages: Iterable[ChatMessage]) -> list[dict[str, str]]:
-    return [message.model_dump() for message in messages]
+def _message_dicts(messages: Iterable[ChatMessage]) -> list[dict[str, object]]:
+    return [message.model_dump(mode="json") for message in messages]
 
 
 def chat_completion(messages: Iterable[ChatMessage]) -> tuple[str, TokenUsage, str | None, str | None]:

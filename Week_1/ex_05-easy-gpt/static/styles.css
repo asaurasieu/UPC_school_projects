@@ -141,11 +141,79 @@ body {
   margin-bottom: 0;
 }
 
+.message.user .bubble {
+  display: grid;
+  gap: 12px;
+}
+
+.message-user-text {
+  white-space: pre-wrap;
+}
+
+.message-thumbnail {
+  width: min(100%, 320px);
+  max-height: 240px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  object-fit: contain;
+  background: rgba(15, 23, 42, 0.5);
+}
+
 .composer {
   border-top: 1px solid var(--border);
   padding: 16px;
   display: grid;
   gap: 12px;
+}
+
+.attachment-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: rgba(11, 17, 32, 0.92);
+}
+
+.attachment-preview[hidden] {
+  display: none;
+}
+
+.attachment-thumb {
+  width: 72px;
+  height: 72px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.attachment-meta {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+
+.attachment-meta strong,
+.attachment-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-meta span {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.attachment-clear {
+  flex: 0 0 auto;
+  padding: 9px 12px;
+  border-radius: 999px;
+  background: #334155;
+  color: var(--text);
 }
 
 textarea {
@@ -170,6 +238,13 @@ textarea:focus {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .stream-toggle {

@@ -10,11 +10,15 @@ const state = {
   busy: false,
   error: "",
   streamEnabled: false,
+  draftImage: null,
 };
 
 const elements = {
   form: document.getElementById("chat-form"),
   input: document.getElementById("message-input"),
+  imageInput: document.getElementById("image-input"),
+  attachButton: document.getElementById("attach-button"),
+  attachmentPreview: document.getElementById("attachment-preview"),
   sendButton: document.getElementById("send-button"),
   streamToggle: document.getElementById("stream-toggle"),
   chatLog: document.getElementById("chat-log"),
@@ -24,7 +28,11 @@ const elements = {
 };
 
 function cloneMessages(messages) {
-  return messages.map(({ role, content }) => ({ role, content }));
+  if (typeof structuredClone === "function") {
+    return structuredClone(messages);
+  }
+
+  return JSON.parse(JSON.stringify(messages));
 }
 
 function renderMarkdown(content) {
@@ -32,13 +40,131 @@ function renderMarkdown(content) {
   return DOMPurify.sanitize(html);
 }
 
+function formatBytes(bytes) {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  const kilobytes = bytes / 1024;
+  return kilobytes < 10 ? `${kilobytes.toFixed(1)} KB` : `${Math.round(kilobytes)} KB`;
+}
+
+function dataUrlToPlaceholder(value) {
+  if (typeof value !== "string" || !value.startsWith("data:image/")) {
+    return value;
+  }
+
+  const commaIndex = value.indexOf(",");
+  if (commaIndex === -1) {
+    return "<image>";
+  }
+
+  const base64 = value.slice(commaIndex + 1);
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  const bytes = Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+  return `<image ${formatBytes(bytes)}>`;
+}
+
+function summarizeForContext(value) {
+  if (typeof value === "string") {
+    return dataUrlToPlaceholder(value);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => summarizeForContext(item));
+  }
+
+  if (value && typeof value === "object") {
+    const output = {};
+    for (const [key, item] of Object.entries(value)) {
+      output[key] = summarizeForContext(item);
+    }
+    return output;
+  }
+
+  return value;
+}
+
 function formatJSON(value) {
-  return JSON.stringify(value, null, 2);
+  return JSON.stringify(summarizeForContext(value), null, 2);
 }
 
 function setStatus(text, isError = false) {
   elements.status.textContent = text;
   elements.status.classList.toggle("error", isError);
+}
+
+function extractMessageParts(content) {
+  if (typeof content === "string") {
+    return { text: content, images: [] };
+  }
+
+  const textParts = [];
+  const images = [];
+
+  for (const part of content) {
+    if (part?.type === "text" && typeof part.text === "string") {
+      textParts.push(part.text);
+    }
+
+    if (part?.type === "image_url" && typeof part.image_url?.url === "string") {
+      images.push(part.image_url.url);
+    }
+  }
+
+  return {
+    text: textParts.join("\n"),
+    images,
+  };
+}
+
+function createThumbnail(url) {
+  const image = document.createElement("img");
+  image.className = "message-thumbnail";
+  image.src = url;
+  image.alt = "Attached image";
+  image.loading = "lazy";
+  return image;
+}
+
+function renderAttachmentPreview() {
+  const preview = elements.attachmentPreview;
+  preview.innerHTML = "";
+
+  if (!state.draftImage) {
+    preview.hidden = true;
+    elements.attachButton.textContent = "Attach image";
+    return;
+  }
+
+  const thumbnail = document.createElement("img");
+  thumbnail.className = "attachment-thumb";
+  thumbnail.src = state.draftImage.dataUrl;
+  thumbnail.alt = state.draftImage.name || "Selected image";
+
+  const meta = document.createElement("div");
+  meta.className = "attachment-meta";
+
+  const title = document.createElement("strong");
+  title.textContent = state.draftImage.name || "Attached image";
+
+  const details = document.createElement("span");
+  const sizeText = formatBytes(state.draftImage.sizeBytes);
+  const dimensionText = `${state.draftImage.width}×${state.draftImage.height}`;
+  details.textContent = `${sizeText} · ${dimensionText}`;
+
+  meta.append(title, details);
+
+  const clearButton = document.createElement("button");
+  clearButton.type = "button";
+  clearButton.className = "attachment-clear";
+  clearButton.textContent = "Remove";
+  clearButton.disabled = state.busy;
+  clearButton.addEventListener("click", clearDraftImage);
+
+  preview.append(thumbnail, meta, clearButton);
+  preview.hidden = false;
+  elements.attachButton.textContent = "Replace image";
 }
 
 function renderChat() {
@@ -72,7 +198,18 @@ function renderChat() {
         bubble.innerHTML = renderMarkdown(message.content);
       }
     } else {
-      bubble.textContent = message.content;
+      const { text, images } = extractMessageParts(message.content);
+
+      if (text) {
+        const textBlock = document.createElement("div");
+        textBlock.className = "message-user-text";
+        textBlock.textContent = text;
+        bubble.appendChild(textBlock);
+      }
+
+      for (const imageUrl of images) {
+        bubble.appendChild(createThumbnail(imageUrl));
+      }
     }
 
     wrapper.append(meta, bubble);
@@ -134,9 +271,14 @@ function renderAll() {
   renderChat();
   renderContext();
   elements.input.disabled = state.busy;
+  elements.imageInput.disabled = state.busy;
+  elements.attachButton.disabled = state.busy;
   elements.sendButton.disabled = state.busy;
   elements.streamToggle.disabled = state.busy;
-  setStatus(state.busy ? "Waiting for reply…" : "Ready", false);
+  elements.attachButton.textContent = state.draftImage ? "Replace image" : "Attach image";
+  renderAttachmentPreview();
+  const statusText = state.busy ? "Waiting for reply…" : state.error || "Ready";
+  setStatus(statusText, Boolean(state.error && !state.busy));
 }
 
 async function readError(response) {
@@ -234,6 +376,80 @@ async function consumeStreamingResponse(response, handlers) {
   }
 }
 
+async function resizeImage(file) {
+  const objectUrl = URL.createObjectURL(file);
+
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error("Unable to load the selected image."));
+      element.src = objectUrl;
+    });
+
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    const scale = Math.min(1, 1024 / Math.max(width, height));
+    const targetWidth = Math.max(1, Math.round(width * scale));
+    const targetHeight = Math.max(1, Math.round(height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const context = canvas.getContext("2d");
+    if (!context) {
+      throw new Error("Canvas is not available for image resizing.");
+    }
+
+    context.drawImage(image, 0, 0, targetWidth, targetHeight);
+
+    const fallbackType = file.type && file.type.startsWith("image/") ? file.type : "image/jpeg";
+    const exportType = ["image/jpeg", "image/png", "image/webp"].includes(fallbackType)
+      ? fallbackType
+      : "image/jpeg";
+    const quality = exportType === "image/jpeg" || exportType === "image/webp" ? 0.9 : undefined;
+
+    return {
+      dataUrl: canvas.toDataURL(exportType, quality),
+      width: targetWidth,
+      height: targetHeight,
+      name: file.name,
+      sizeBytes: file.size,
+      type: file.type || exportType,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function attachImage(file) {
+  if (!file) {
+    return;
+  }
+
+  if (!file.type.startsWith("image/")) {
+    state.error = "Please choose an image file.";
+    setStatus(state.error, true);
+    return;
+  }
+
+  try {
+    state.draftImage = await resizeImage(file);
+    state.error = "";
+    renderAll();
+  } catch (error) {
+    state.error = error instanceof Error ? error.message : String(error);
+    setStatus(state.error, true);
+  }
+}
+
+function clearDraftImage() {
+  state.draftImage = null;
+  elements.imageInput.value = "";
+  renderAll();
+}
+
 async function handleSubmit(event) {
   event.preventDefault();
 
@@ -242,14 +458,31 @@ async function handleSubmit(event) {
   }
 
   const content = elements.input.value.trim();
-  if (!content) {
+  const hasImage = Boolean(state.draftImage);
+  if (!content && !hasImage) {
     return;
   }
 
-  const userMessage = { role: "user", content };
+  const userMessage = {
+    role: "user",
+    content: hasImage
+      ? [
+          ...(content ? [{ type: "text", text: content }] : []),
+          {
+            type: "image_url",
+            image_url: {
+              url: state.draftImage.dataUrl,
+            },
+          },
+        ]
+      : content,
+  };
+
   state.messages.push(userMessage);
-  state.lastRequestMessages = cloneMessages([...state.messages]);
+  state.lastRequestMessages = cloneMessages(state.messages);
   elements.input.value = "";
+  elements.imageInput.value = "";
+  state.draftImage = null;
   state.error = "";
   state.busy = true;
   state.streamEnabled = elements.streamToggle.checked;
@@ -341,6 +574,33 @@ elements.input.addEventListener("keydown", (event) => {
     event.preventDefault();
     elements.form.requestSubmit();
   }
+});
+
+elements.attachButton.addEventListener("click", () => {
+  elements.imageInput.click();
+});
+
+elements.imageInput.addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  await attachImage(file);
+  event.target.value = "";
+});
+
+elements.input.addEventListener("paste", async (event) => {
+  const clipboardItems = Array.from(event.clipboardData?.items || []);
+  const imageItem = clipboardItems.find((item) => item.kind === "file" && item.type.startsWith("image/"));
+
+  if (!imageItem) {
+    return;
+  }
+
+  const file = imageItem.getAsFile();
+  if (!file) {
+    return;
+  }
+
+  event.preventDefault();
+  await attachImage(file);
 });
 
 renderAll();
